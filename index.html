@@ -1,0 +1,61 @@
+auth/',''))}
+};
+
+// ---------- Voice + video calls (WebRTC, signalling through Firestore) ----------
+const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
+let pc,stream,callRef,role,seen=0,unsubCall,ringing=false,inc;
+async function media(video){
+  stream=await navigator.mediaDevices.getUserMedia({audio:true,video:video?{facingMode:'user'}:false});
+  $('local').srcObject=stream;$('local').hidden=!video;$('call').hidden=false;
+  pc=new RTCPeerConnection(ICE);seen=0;
+  stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+  pc.ontrack=e=>{$('remote').srcObject=e.streams[0]};
+  pc.onconnectionstatechange=()=>{if(['failed','closed'].includes(pc.connectionState))endCall(true)};
+}
+async function sync(d){
+  if(!pc)return;
+  try{
+    if(role==='caller'&&d.answer&&!pc.remoteDescription)await pc.setRemoteDescription(JSON.parse(d.answer));
+    if(!pc.remoteDescription)return;
+    const c=(role==='caller'?d.calleeC:d.callerC)||[];
+    while(seen<c.length)pc.addIceCandidate(JSON.parse(c[seen++])).catch(()=>{});
+  }catch(x){}
+}
+async function startCall(video){
+  if(!peer)return;
+  try{await media(video)}catch{return alert('Allow microphone/camera access to call.')}
+  role='caller';callRef=doc(db,'calls',peer.uid);
+  await setDoc(callRef,{from:me,fromName:myName,video,callerC:[],calleeC:[]});
+  pc.onicecandidate=e=>e.candidate&&updateDoc(callRef,{callerC:arrayUnion(JSON.stringify(e.candidate))}).catch(()=>{});
+  const o=await pc.createOffer();await pc.setLocalDescription(o);
+  await updateDoc(callRef,{offer:JSON.stringify(pc.localDescription)});
+  unsubCall=onSnapshot(callRef,s=>s.exists()?sync(s.data()):endCall(true));
+}
+function watchCalls(){
+  unsubCalls=onSnapshot(doc(db,'calls',me),s=>{
+    const d=s.data();
+    if(!d){if(ringing&&!pc){ringing=false;$('incoming').hidden=true}return}
+    if((myDoc.blocked||[]).includes(d.from))return;
+    if(d.offer&&!d.answer&&!pc&&!ringing){ringing=true;inc=d;$('callerName').textContent='@'+d.fromName+(d.video?' (video)':' (voice)');$('incoming').hidden=false}
+  });
+}
+$('acc').onclick=async()=>{
+  $('incoming').hidden=true;ringing=false;peer={uid:inc.from,name:inc.fromName};
+  try{await media(inc.video)}catch{alert('Allow microphone/camera access.');return deleteDoc(doc(db,'calls',me))}
+  role='callee';callRef=doc(db,'calls',me);
+  pc.onicecandidate=e=>e.candidate&&updateDoc(callRef,{calleeC:arrayUnion(JSON.stringify(e.candidate))}).catch(()=>{});
+  await pc.setRemoteDescription(JSON.parse(inc.offer));
+  const a=await pc.createAnswer();await pc.setLocalDescription(a);
+  await updateDoc(callRef,{answer:JSON.stringify(pc.localDescription)});
+  unsubCall=onSnapshot(callRef,s=>s.exists()?sync(s.data()):endCall(true));
+};
+$('dec').onclick=()=>{$('incoming').hidden=true;ringing=false;deleteDoc(doc(db,'calls',me))};
+function endCall(remote){
+  unsubCall&&unsubCall();unsubCall=null;
+  stream&&stream.getTracks().forEach(t=>t.stop());stream=null;
+  if(pc){pc.onconnectionstatechange=null;pc.close();pc=null}
+  $('call').hidden=true;$('remote').srcObject=null;
+  if(callRef){const r=callRef;callRef=null;deleteDoc(r).catch(()=>{})}
+}
+$('hang').onclick=()=>endCall();
+$('vc').onclick=()=>startCall(false);$('vid').onclick=()=>startCall(true);
